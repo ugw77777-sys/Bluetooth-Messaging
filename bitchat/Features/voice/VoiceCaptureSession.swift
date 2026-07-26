@@ -241,6 +241,11 @@ final class PTTLiveVoiceSession: VoiceCaptureSession {
             appropriateFor: nil,
             create: true
         )
+        // Live PTT fallback notes land in outgoing and must share the same
+        // oldest-first disk budget as other user-created media.
+        BLEIncomingFileStore().enforceOutgoingQuota(
+            reservingBytes: FileTransferLimits.maxVoiceNoteBytes
+        )
         let directory = base
             .appendingPathComponent("files", isDirectory: true)
             .appendingPathComponent("voicenotes/outgoing", isDirectory: true)

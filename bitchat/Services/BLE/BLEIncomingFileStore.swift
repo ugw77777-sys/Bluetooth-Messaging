@@ -257,22 +257,54 @@ struct BLEIncomingFileStore {
         }
     }
 
+    /// Which managed media tree a quota applies to. Incoming and outgoing are
+    /// separate 100 MB budgets so received traffic cannot starve local drafts,
+    /// and local drafts cannot be unbounded on disk.
+    enum MediaQuotaScope {
+        case incoming
+        case outgoing
+
+        var subdirectories: [String] {
+            switch self {
+            case .incoming:
+                return ["voicenotes/incoming", "images/incoming", "files/incoming"]
+            case .outgoing:
+                return ["voicenotes/outgoing", "images/outgoing", "files/outgoing"]
+            }
+        }
+
+        var logLabel: String {
+            switch self {
+            case .incoming: return "incoming"
+            case .outgoing: return "outgoing"
+            }
+        }
+    }
+
     /// Frees least-recently-modified incoming files until `reservingBytes`
     /// fits under the quota. Files named `voice_live_*` (in-flight live
     /// captures) are never evicted regardless of who triggers enforcement —
     /// a finalized transfer can arrive at quota while a burst is still
     /// streaming — but they still count toward usage.
     func enforceQuota(reservingBytes: Int) {
+        enforceQuota(reservingBytes: reservingBytes, scope: .incoming)
+    }
+
+    /// Same oldest-first eviction policy as incoming, applied to the outgoing
+    /// media directories (voice notes, images, and files the user created).
+    func enforceOutgoingQuota(reservingBytes: Int) {
+        enforceQuota(reservingBytes: reservingBytes, scope: .outgoing)
+    }
+
+    func enforceQuota(reservingBytes: Int, scope: MediaQuotaScope) {
         do {
             let base = try filesDirectory()
-            let incomingDirs = [
-                base.appendingPathComponent("voicenotes/incoming", isDirectory: true),
-                base.appendingPathComponent("images/incoming", isDirectory: true),
-                base.appendingPathComponent("files/incoming", isDirectory: true)
-            ]
+            let dirs = scope.subdirectories.map {
+                base.appendingPathComponent($0, isDirectory: true)
+            }
             var allFiles: [(url: URL, size: Int64, modified: Date)] = []
 
-            for dir in incomingDirs where fileManager.fileExists(atPath: dir.path) {
+            for dir in dirs where fileManager.fileExists(atPath: dir.path) {
                 guard let contents = try? fileManager.contentsOfDirectory(
                     at: dir,
                     includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
@@ -299,14 +331,20 @@ struct BLEIncomingFileStore {
                 do {
                     try fileManager.removeItem(at: file.url)
                     freedSpace += file.size
-                    SecureLogger.debug("🗑️ BCH-01-002: Deleted old incoming file to free space: \(file.url.lastPathComponent)", category: .security)
+                    SecureLogger.debug(
+                        "🗑️ BCH-01-002: Deleted old \(scope.logLabel) file to free space: \(file.url.lastPathComponent)",
+                        category: .security
+                    )
                 } catch {
                     SecureLogger.warning("⚠️ Failed to delete old file for quota: \(error)", category: .security)
                 }
             }
 
             if freedSpace > 0 {
-                SecureLogger.info("📊 BCH-01-002: Freed \(ByteCountFormatter.string(fromByteCount: freedSpace, countStyle: .file)) to stay within incoming files quota", category: .security)
+                SecureLogger.info(
+                    "📊 BCH-01-002: Freed \(ByteCountFormatter.string(fromByteCount: freedSpace, countStyle: .file)) to stay within \(scope.logLabel) files quota",
+                    category: .security
+                )
             }
         } catch {
             SecureLogger.warning("⚠️ Could not enforce storage quota: \(error)", category: .security)
